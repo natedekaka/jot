@@ -1,5 +1,7 @@
 # Jot
 
+[![Test](https://github.com/natedekaka/jot/actions/workflows/test.yml/badge.svg)](https://github.com/natedekaka/jot/actions/workflows/test.yml)
+
 A quick notes scratchpad for the Omarchy desktop. Several notes, each with a
 title, saved the moment you stop typing.
 
@@ -24,6 +26,66 @@ It follows the Omarchy theme (light or dark), the rounding of your Hyprland
 windows, the text size picked under Setup > Appearance > Text size, and the
 language picked under Setup > Region > Language.
 
+## Install on Omarchy
+
+Jot is built with Qt 6 and packaged with the `packaging/PKGBUILD` in this
+repository.
+
+Install the build tools, then build and install the package:
+
+```bash
+sudo pacman -S --needed base-devel git
+git clone https://github.com/natedekaka/jot.git
+cd jot/packaging
+makepkg -si
+```
+
+`makepkg` installs Qt 6 from the package dependencies. Open and Save as use the
+desktop's native file dialog through `xdg-desktop-portal`; Omarchy already
+provides a portal backend, and the package lists it as an optional dependency.
+
+Remove the package with:
+
+```bash
+sudo pacman -Rns jot
+```
+
+Your notes are separate from the package and stay in
+`~/.local/state/jot/notes.json` until you remove them yourself.
+
+## Build and test
+
+For development, install the dependencies and build in the checkout:
+
+```bash
+sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative
+bin/build
+bin/test
+```
+
+`bin/test` builds everything and runs the test suite offscreen. The tests cover
+loading and importing notes, atomic saving, reading and writing text files,
+multiple notes, the theme and text size, the translator, the catalogs, and the
+real window answering the keyboard.
+
+To install a development build for just your user:
+
+```bash
+cmake --install build --prefix ~/.local
+update-desktop-database ~/.local/share/applications
+```
+
+That puts Jot in the Omarchy app launcher (`Super + Space`). To remove that
+user-local install:
+
+```bash
+rm -f ~/.local/bin/jot
+rm -f ~/.local/share/applications/jot.desktop
+rm -f ~/.local/share/icons/hicolor/scalable/apps/jot.svg
+rm -rf ~/.local/share/licenses/jot
+update-desktop-database ~/.local/share/applications
+```
+
 ## Shortcuts
 
 | Keys | Action |
@@ -40,27 +102,6 @@ language picked under Setup > Region > Language.
 
 Typing itself is the main action; there are no bare-key shortcuts, so every
 key belongs to the editor.
-
-## Build and test
-
-```bash
-bin/build
-bin/test
-```
-
-`bin/test` builds everything and runs the test suite offscreen. The tests cover
-loading and importing notes, atomic saving, reading and writing text files,
-multiple notes, the theme and text size, the translator, the catalogs, and the
-real window answering the keyboard.
-
-## Try it in the launcher
-
-```bash
-cmake --install build --prefix ~/.local
-```
-
-That installs the binary, the `.desktop` entry, and the icon for the current
-user, so Jot appears in the Omarchy app launcher (`Super + Space`).
 
 ## License
 

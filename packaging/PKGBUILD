@@ -1,0 +1,29 @@
+# Maintainer: natedekaka
+pkgname=jot
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Quick notes with tabs for the Omarchy desktop"
+arch=('x86_64')
+url="https://github.com/natedekaka/jot"
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative')
+makedepends=('cmake')
+checkdepends=()
+optdepends=('xdg-desktop-portal: native file dialogs for Open and Save as')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "$srcdir/$pkgname" -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}
