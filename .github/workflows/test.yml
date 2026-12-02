@@ -22,7 +22,7 @@ jobs:
       - name: Install git for the checkout
         run: pacman -Syu --noconfirm --needed git
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install the package's dependencies
         # The PKGBUILD in this repo is the one list of what the app needs, so
