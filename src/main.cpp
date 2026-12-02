@@ -11,6 +11,7 @@
 #include <QUrl>
 
 #include "backend.h"
+#include "portalfilepicker.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -33,7 +34,10 @@ int main(int argc, char *argv[]) {
     app.installTranslator(&translator);
 
     Theme theme;
-    Backend backend;
+    // The native chooser comes from xdg-desktop-portal, so a text file is
+    // opened and saved in the desktop's own dialog rather than Qt's.
+    PortalFilePicker picker;
+    Backend backend(&picker);
     // A debounced save may still be waiting when the last window closes.
     QObject::connect(&app, &QGuiApplication::aboutToQuit, &backend, &Backend::saveNow);
 

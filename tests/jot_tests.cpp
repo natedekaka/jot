@@ -1,5 +1,7 @@
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -11,9 +13,11 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include "backend.h"
+#include "filepicker.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -51,7 +55,7 @@ QString fakeHyprctl(const QString &directory) {
     return command;
 }
 
-QJsonObject readCatalog(const QString &path) {
+QJsonObject readJson(const QString &path) {
     QFile file(path);
     return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
 }
@@ -163,19 +167,37 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 
 } // namespace
 
+// A picker that answers at once with the URL a test gives it, instead of
+// going through the desktop portal.
+class FakePicker : public FilePicker {
+    Q_OBJECT
+
+public:
+    explicit FakePicker(QObject *parent = nullptr) : FilePicker(parent) {}
+
+    void openText() override { emit openSelected(openUrl); }
+    void saveText(const QUrl &) override { emit saveSelected(saveUrl); }
+
+    QUrl openUrl;
+    QUrl saveUrl;
+};
+
 class JotTests : public QObject {
     Q_OBJECT
 
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Material"); }
 
-    void noteLoadsFromDisk() {
+    void oldSingleNoteIsImported() {
         QTemporaryDir dir;
-        const QString path = dir.filePath("notes.txt");
-        QVERIFY(write(path, "First line\nSecond line\n"));
+        const QString legacy = dir.filePath("notes.txt");
+        QVERIFY(write(legacy, "First line\nSecond line\n"));
 
-        Backend backend(path);
-        QCOMPARE(backend.noteText(), QString("First line\nSecond line\n"));
+        Backend backend(nullptr, dir.filePath("notes.json"));
+        QCOMPARE(backend.notes().size(), 1);
+        QCOMPARE(backend.currentText(), QString("First line\nSecond line\n"));
+        QCOMPARE(backend.currentTitle(), QString());
+        QCOMPARE(backend.currentPath(), legacy);
         QVERIFY(backend.saved());
         QCOMPARE(backend.error(), QString());
     }
@@ -183,40 +205,40 @@ private slots:
     void noteSavesAfterTheLastKeystroke() {
         QTemporaryDir dir;
         // The folder doesn't exist yet: saving creates it.
-        const QString path = dir.filePath("state/jot/notes.txt");
-        Backend backend(path);
+        const QString store = dir.filePath("state/jot/notes.json");
+        Backend backend(nullptr, store);
         QVERIFY(backend.saved());
 
-        backend.setNoteText("A quick thought");
+        backend.setCurrentText("A quick thought");
         QVERIFY(!backend.saved());
         QCOMPARE(backend.error(), QString());
 
-        // Debounced: the file appears once typing pauses.
+        // Debounced: the store appears once typing pauses.
         QTRY_VERIFY(backend.saved());
-        QFile file(path);
-        QVERIFY(file.open(QIODevice::ReadOnly));
-        QCOMPARE(QString::fromUtf8(file.readAll()), QString("A quick thought"));
+        const QJsonArray notes = readJson(store).value("notes").toArray();
+        QCOMPARE(notes.size(), 1);
+        QCOMPARE(notes.first().toObject().value("text").toString(), QString("A quick thought"));
         QCOMPARE(backend.error(), QString());
     }
 
     void settingTheSameNoteChangesNothing() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("notes.txt"), "Same\n"));
-        Backend backend(dir.filePath("notes.txt"));
+        Backend backend(nullptr, dir.filePath("notes.json"));
 
         QSignalSpy saved(&backend, &Backend::savedChanged);
-        backend.setNoteText("Same\n");
+        backend.setCurrentText(backend.currentText());
         QCOMPARE(saved.count(), 0);
         QVERIFY(backend.saved());
     }
 
-    void anUnreadableNoteIsReported() {
+    void anUnreadableStoreIsReported() {
         QTemporaryDir dir;
-        // A directory where the note should be can't be opened as a file.
-        QVERIFY(QDir(dir.path()).mkpath("notes.txt"));
-        Backend backend(dir.filePath("notes.txt"));
+        // A directory where the store should be can't be opened as a file.
+        QVERIFY(QDir(dir.path()).mkpath("notes.json"));
+        Backend backend(nullptr, dir.filePath("notes.json"));
         QCOMPARE(backend.error(), QString("read"));
-        QVERIFY(backend.noteText().isEmpty());
+        QCOMPARE(backend.errorDetail(), dir.filePath("notes.json"));
+        QVERIFY(backend.currentText().isEmpty());
     }
 
     void anUnwritableFolderIsReported() {
@@ -224,12 +246,174 @@ private slots:
         const QString folder = dir.filePath("readonly");
         QVERIFY(QDir().mkpath(folder));
         QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
-        Backend backend(folder + "/notes.txt");
+        Backend backend(nullptr, folder + "/notes.json");
 
-        backend.setNoteText("Can't land");
+        backend.setCurrentText("Can't land");
         backend.saveNow();
         QCOMPARE(backend.error(), QString("write"));
         QVERIFY(!backend.saved());
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+
+    void manyNotesAreKeptAcrossRestarts() {
+        QTemporaryDir dir;
+        const QString store = dir.filePath("notes.json");
+        {
+            Backend backend(nullptr, store);
+            backend.setCurrentTitle("Ideas");
+            backend.setCurrentText("First");
+            backend.addNote();
+            backend.setCurrentTitle("Later");
+            backend.setCurrentText("Second");
+            backend.saveNow();
+            QCOMPARE(backend.notes().size(), 2);
+        }
+
+        Backend backend(nullptr, store);
+        QCOMPARE(backend.notes().size(), 2);
+        QCOMPARE(backend.currentNote(), 1);
+        QCOMPARE(backend.currentTitle(), QString("Later"));
+        QCOMPARE(backend.currentText(), QString("Second"));
+        QVERIFY(backend.saved());
+
+        backend.setCurrentNote(0);
+        QCOMPARE(backend.currentTitle(), QString("Ideas"));
+        QCOMPARE(backend.currentText(), QString("First"));
+    }
+
+    void openingATextFileAddsANote() {
+        QTemporaryDir dir;
+        const QString store = dir.filePath("notes.json");
+        const QString textFile = dir.filePath("shopping.txt");
+        QVERIFY(write(textFile, "Milk\nEggs\n"));
+
+        FakePicker picker;
+        Backend backend(&picker, store);
+        picker.openUrl = QUrl::fromLocalFile(textFile);
+        backend.openFile();
+
+        QCOMPARE(backend.notes().size(), 2);
+        QCOMPARE(backend.currentTitle(), QString("shopping"));
+        QCOMPARE(backend.currentText(), QString("Milk\nEggs\n"));
+        QCOMPARE(backend.currentPath(), textFile);
+        QTRY_VERIFY(backend.saved());
+
+        // The note keeps working in the file it came from.
+        backend.setCurrentText("Milk\nEggs\nButter\n");
+        QTRY_VERIFY(backend.saved());
+        QFile file(textFile);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(file.readAll()), QString("Milk\nEggs\nButter\n"));
+    }
+
+    void openingTheSameFileTwiceShowsTheSameNote() {
+        QTemporaryDir dir;
+        const QString textFile = dir.filePath("shopping.txt");
+        QVERIFY(write(textFile, "Milk\n"));
+
+        FakePicker picker;
+        Backend backend(&picker, dir.filePath("notes.json"));
+        picker.openUrl = QUrl::fromLocalFile(textFile);
+        backend.openFile();
+        QCOMPARE(backend.notes().size(), 2);
+
+        backend.setCurrentNote(0);
+        backend.openFile();
+        QCOMPARE(backend.notes().size(), 2);
+        QCOMPARE(backend.currentNote(), 1);
+        QCOMPARE(backend.currentPath(), textFile);
+    }
+
+    void anUnreadableTextFileIsReported() {
+        QTemporaryDir dir;
+        const QString textFile = dir.filePath("not-a-file.txt");
+        QVERIFY(QDir(dir.path()).mkpath("not-a-file.txt"));
+
+        FakePicker picker;
+        Backend backend(&picker, dir.filePath("notes.json"));
+        picker.openUrl = QUrl::fromLocalFile(textFile);
+        backend.openFile();
+
+        QCOMPARE(backend.error(), QString("read"));
+        QCOMPARE(backend.errorDetail(), textFile);
+        QCOMPARE(backend.notes().size(), 1);
+    }
+
+    void savingAsWritesTheTextAndRemembersTheFile() {
+        QTemporaryDir dir;
+        const QString store = dir.filePath("notes.json");
+        const QString saved = dir.filePath("plan.txt");
+
+        FakePicker picker;
+        Backend backend(&picker, store);
+        backend.setCurrentTitle("Plan");
+        backend.setCurrentText("One\n");
+        picker.saveUrl = QUrl::fromLocalFile(saved);
+        backend.saveFileAs();
+
+        QFile file(saved);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(file.readAll()), QString("One\n"));
+        QCOMPARE(backend.currentPath(), saved);
+        QCOMPARE(backend.currentTitle(), QString("Plan"));
+        QTRY_VERIFY(backend.saved());
+
+        Backend reopened(nullptr, store);
+        QCOMPARE(reopened.currentTitle(), QString("Plan"));
+        QCOMPARE(reopened.currentText(), QString("One\n"));
+        QCOMPARE(reopened.currentPath(), saved);
+    }
+
+    void savingAsReportsAnUnwritableFile() {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath("readonly");
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+
+        FakePicker picker;
+        Backend backend(&picker, dir.filePath("notes.json"));
+        backend.setCurrentText("Can't land");
+        picker.saveUrl = QUrl::fromLocalFile(folder + "/note.txt");
+        backend.saveFileAs();
+
+        QCOMPARE(backend.error(), QString("write"));
+        QVERIFY(!backend.saved());
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+
+    void closingANoteKeepsTheOthers() {
+        QTemporaryDir dir;
+        Backend backend(nullptr, dir.filePath("notes.json"));
+        backend.setCurrentTitle("First");
+        backend.setCurrentText("One");
+        backend.addNote();
+        backend.setCurrentTitle("Second");
+        backend.setCurrentText("Two");
+
+        backend.closeNote(0);
+        QCOMPARE(backend.notes().size(), 1);
+        QCOMPARE(backend.currentTitle(), QString("Second"));
+        QCOMPARE(backend.currentText(), QString("Two"));
+
+        // Closing the last note leaves a fresh blank one, never an empty window.
+        backend.closeNote(0);
+        QCOMPARE(backend.notes().size(), 1);
+        QVERIFY(backend.currentTitle().isEmpty());
+        QVERIFY(backend.currentText().isEmpty());
+    }
+
+    void aNoteThatCannotBeSavedIsNotClosed() {
+        QTemporaryDir dir;
+        const QString folder = dir.filePath("readonly");
+        QVERIFY(QDir().mkpath(folder));
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+        Backend backend(nullptr, folder + "/notes.json");
+        backend.setCurrentText("Unsaved but still here");
+
+        backend.closeNote(0);
+        QCOMPARE(backend.notes().size(), 1);
+        QCOMPARE(backend.currentText(), QString("Unsaved but still here"));
+        QCOMPARE(backend.error(), QString("write"));
         QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     }
 
@@ -368,7 +552,7 @@ private slots:
         const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
         QStringList problems;
         const QMap<QString, bool> used = translatables(sources, &problems);
-        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        const QJsonObject english = readJson(sources + "/i18n/en.json");
         for (auto it = used.begin(); it != used.end(); ++it) {
             const QJsonValue value = english.value(it.key());
             if (value.isUndefined())
@@ -390,11 +574,11 @@ private slots:
         // it has translates something in en.json, with the same placeholders,
         // and a counted string has every form its language uses.
         const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
-        const QJsonObject english = readCatalog(folder + "/en.json");
+        const QJsonObject english = readJson(folder + "/en.json");
         QStringList problems;
         for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
             const QString code = file.completeBaseName();
-            const QJsonObject catalog = readCatalog(file.filePath());
+            const QJsonObject catalog = readJson(file.filePath());
             if (catalog.isEmpty())
                 problems << code + ": not a JSON object, or empty";
             // Some languages reach a form only at a million ("many" in French).
@@ -433,15 +617,17 @@ private slots:
     }
 
     void windowLoadsAndAnswersTheKeyboard() {
-        // A temp language, theme, and note, so the test never depends on the
-        // desktop's or the user's own.
+        // A temp language, theme, store, and files, so the test never depends
+        // on the desktop's or the user's own.
         QTemporaryDir dir;
-        const QString notes = dir.filePath("notes.txt");
-        QVERIFY(write(notes, "A saved thought\n"));
+        const QString store = dir.filePath("notes.json");
+        QVERIFY(write(store, R"({"version":1,"current":1,"notes":[{"id":1,"title":"Trip plan",
+            "text":"A saved thought\n","path":"","fileText":"A saved thought\n"}]})"));
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend(notes);
+        FakePicker picker;
+        Backend backend(&picker, store);
 
         QQmlApplicationEngine engine;
         QStringList warnings;
@@ -460,23 +646,80 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        // The note is on screen, with the cursor at its end and the keyboard.
+        // The note and its title are on screen, with the cursor at the end and
+        // the keyboard in the editor.
         auto *editor = item(window->contentItem(), "editor");
+        auto *titleField = item(window->contentItem(), "titleField");
+        auto *tabs = item(window->contentItem(), "tabs");
         QVERIFY(editor);
+        QVERIFY(titleField);
+        QVERIFY(tabs);
         QCOMPARE(editor->property("text").toString(), QString("A saved thought\n"));
+        QCOMPARE(titleField->property("text").toString(), QString("Trip plan"));
+        QCOMPARE(tabs->property("count").toInt(), 1);
         QTRY_VERIFY(editor->hasActiveFocus());
 
         // Typing goes into the note, which saves itself after a pause and says so.
         for (const char *letter = "Hello"; *letter; ++letter)
             QTest::keyClick(window, *letter);
-        QTRY_COMPARE(backend.noteText(), QString("A saved thought\nHello"));
+        QTRY_COMPARE(backend.currentText(), QString("A saved thought\nHello"));
         QTRY_VERIFY(backend.saved());
         auto *status = item(window->contentItem(), "status");
         QVERIFY(status);
         QTRY_COMPARE(status->property("text").toString(), QString("Saved"));
 
+        // The title is editable too.
+        titleField->forceActiveFocus();
+        QTRY_VERIFY(titleField->hasActiveFocus());
+        titleField->setProperty("cursorPosition", 9);
+        for (const char *letter = "Ideas"; *letter; ++letter)
+            QTest::keyClick(window, *letter);
+        QTRY_COMPARE(backend.currentTitle(), QString("Trip planIdeas"));
+
+        // Ctrl+N makes another note and puts the keyboard back in the editor.
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
+        QTRY_COMPARE(backend.notes().size(), 2);
+        QCOMPARE(backend.currentNote(), 1);
+        QTRY_COMPARE(editor->property("text").toString(), QString());
+        QTRY_VERIFY(editor->hasActiveFocus());
+        QCOMPARE(tabs->property("count").toInt(), 2);
+
+        // Ctrl+Tab moves to the next note, wrapping around.
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ControlModifier);
+        QTRY_COMPARE(backend.currentNote(), 0);
+        QTRY_COMPARE(editor->property("text").toString(), QString("A saved thought\nHello"));
+
+        // Ctrl+O opens a text file as its own note, and Ctrl+Shift+S writes it
+        // somewhere else.
+        const QString opened = dir.filePath("opened.txt");
+        QVERIFY(write(opened, "From disk\n"));
+        picker.openUrl = QUrl::fromLocalFile(opened);
+        QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
+        QTRY_COMPARE(backend.currentText(), QString("From disk\n"));
+        QCOMPARE(backend.currentTitle(), QString("opened"));
+        QCOMPARE(backend.notes().size(), 3);
+
+        const QString saved = dir.filePath("saved.txt");
+        picker.saveUrl = QUrl::fromLocalFile(saved);
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(backend.saved());
+        QFile file(saved);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(file.readAll()), QString("From disk\n"));
+        QCOMPARE(backend.currentPath(), saved);
+
+        // Ctrl+W asks before removing a note, and Escape keeps it.
+        auto *closeDialog = window->findChild<QObject *>("closeNoteDialog");
+        QVERIFY(closeDialog);
+        QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+        QTRY_VERIFY(closeDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!closeDialog->property("visible").toBool());
+        QCOMPARE(backend.notes().size(), 3);
+
         // F1 shows the shortcuts, and Escape closes them.
         auto *help = window->findChild<QObject *>("help");
+        QVERIFY(help);
         QTest::keyClick(window, Qt::Key_F1);
         QTRY_VERIFY(help->property("opened").toBool());
         // A Material popup animates out: `opened` drops at once, `visible` after.

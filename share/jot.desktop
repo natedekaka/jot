@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
 Name=Jot
-Comment=Quick notes that save themselves
-Comment[ar]=ملاحظات سريعة تُحفظ تلقائيًا
-Comment[da]=Hurtige noter, der gemmer sig selv
+Comment=Quick notes with tabs that save themselves
+Comment[ar]=ملاحظات سريعة بعلامات تبويب تُحفظ تلقائيًا
+Comment[da]=Hurtige noter med faner, der gemmer sig selv
 Exec=jot
 Icon=jot
 Terminal=false
